@@ -1,4 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
+import { 
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell 
+} from 'recharts'
+import Papa from 'papaparse'
 
 // ---------- helpers ----------
 const API = (path, opts) => fetch(path, opts).then(r => r.json())
@@ -13,7 +17,396 @@ function StatusMsg({ status }) {
 }
 
 // ---------- tabs ----------
-const TABS = ['Profile', 'Compose', 'My Threads', 'Insights']
+const TABS = ['Profile', 'Compose', 'My Threads', 'Insights', 'Aggregate', 'Scheduler']
+
+// ============================
+// Tab: Scheduler (Queue Management)
+// ============================
+function SchedulerTab({ accounts }) {
+  const [text, setText] = useState('')
+  const [imageUrl, setImageUrl] = useState('')
+  const [scheduledAt, setScheduledAt] = useState('')
+  const [accountId, setAccountId] = useState('')
+  const [posts, setPosts] = useState([])
+  const [failedPosts, setFailedPosts] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [status, setStatus] = useState(null)
+
+  useEffect(() => { loadAll() }, [])
+
+  const loadAll = async () => {
+    const [pending, failed] = await Promise.all([
+      API('/api/scheduled?status=pending'),
+      API('/api/scheduled?status=failed')
+    ])
+    setPosts(pending)
+    setFailedPosts(failed)
+  }
+
+  const handleSchedule = async () => {
+    if (!accountId || !text || !scheduledAt) return
+    setLoading(true)
+    try {
+      const isoDate = new Date(scheduledAt).toISOString().replace('T', ' ').split('.')[0]
+      const res = await API('/api/scheduled', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_id: accountId, text, image_url: imageUrl, scheduled_at: isoDate })
+      })
+      if (res.success) {
+        setStatus({ type: 'success', msg: 'Post scheduled!' })
+        setText(''); setImageUrl(''); setScheduledAt('')
+        loadAll()
+      } else {
+        setStatus({ type: 'error', msg: res.error })
+      }
+    } catch { setStatus({ type: 'error', msg: 'Network error' }) }
+    finally { setLoading(false) }
+  }
+
+  const deletePost = async (id) => {
+    await API(`/api/scheduled/${id}`, { method: 'DELETE' })
+    loadAll()
+  }
+
+  const retryPost = async (p) => {
+    const newTime = new Date(Date.now() + 60000).toISOString().replace('T', ' ').split('.')[0]
+    await API('/api/scheduled', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_id: p.account_id, text: p.text, image_url: p.image_url, scheduled_at: newTime })
+    })
+    await API(`/api/scheduled/${p.id}`, { method: 'DELETE' }) // Remove the failed entry
+    loadAll()
+  }
+
+  const handleBulkUpload = (e) => {
+    const file = e.target.files[0]
+    if (!file) return
+    
+    setLoading(true)
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: async (results) => {
+        const postsToSchedule = results.data.map(row => ({
+          account_id: accountId || accounts[0]?.id, // Use selected or first account
+          text: row.text,
+          image_url: row.image_url || '',
+          scheduled_at: new Date(row.scheduled_at).toISOString().replace('T', ' ').split('.')[0]
+        })).filter(p => p.text && p.scheduled_at)
+
+        try {
+          const res = await API('/api/scheduled/bulk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ posts: postsToSchedule })
+          })
+          if (res.success) {
+            alert(`Successfully scheduled ${res.count} posts!`)
+            loadAll()
+          }
+        } catch { alert('Bulk upload failed') }
+        finally { setLoading(false) }
+      }
+    })
+  }
+
+  const downloadTemplate = () => {
+    const csv = "text,image_url,scheduled_at\nHello world,,2026-03-10 10:00:00\nAnother post,https://example.com/img.jpg,2026-03-10 11:00:00"
+    const blob = new Blob([csv], { type: 'text/csv' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = "threads_bulk_template.csv"
+    a.click()
+  }
+
+  return (
+    <div className="scheduler-tab">
+      <div className="agg-header-row">
+        <div className="section-title">Schedule a Thread</div>
+        <button className="export-btn" onClick={downloadTemplate}>📄 Download CSV Template</button>
+      </div>
+
+      <div className="scheduler-form card" style={{ marginBottom: '1rem' }}>
+        <div className="bulk-upload-section">
+          <label className="bulk-label">🚀 Bulk Upload from CSV:</label>
+          <input type="file" accept=".csv" onChange={handleBulkUpload} disabled={loading} />
+        </div>
+        <hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.05)', margin: '1rem 0' }} />
+        
+        <select className="select-input" value={accountId} onChange={e => setAccountId(e.target.value)}>
+          <option value="">Select Account</option>
+          {accounts.map(acc => <option key={acc.id} value={acc.id}>@{acc.username}</option>)}
+        </select>
+        <textarea 
+          className="textarea-compose" 
+          placeholder="What's new?" 
+          value={text} 
+          onChange={e => setText(e.target.value)} 
+        />
+        <input 
+          className="text-input" 
+          placeholder="Image URL (optional)" 
+          value={imageUrl} 
+          onChange={e => setImageUrl(e.target.value)} 
+        />
+        <div className="schedule-time-row">
+          <label>Post at:</label>
+          <input 
+            type="datetime-local" 
+            className="text-input" 
+            style={{ width: 'auto' }}
+            value={scheduledAt} 
+            onChange={e => setScheduledAt(e.target.value)} 
+          />
+        </div>
+        <button className="publish-btn" onClick={handleSchedule} disabled={loading || !accountId || !text || !scheduledAt}>
+          {loading ? 'Scheduling...' : 'Confirm Schedule'}
+        </button>
+        <StatusMsg status={status} />
+      </div>
+
+      <div className="section-title">Pending Queue ({posts.length})</div>
+      <div className="queue-list" style={{ marginBottom: '2rem' }}>
+        {posts.length === 0 ? (
+          <p className="muted">No posts in queue.</p>
+        ) : (
+          posts.map(p => (
+            <div key={p.id} className="queue-item">
+              <div className="queue-meta">
+                <img src={p.avatar_url} alt="v" className="queue-avatar" />
+                <strong>@{p.username}</strong>
+                <span className="queue-time">📅 {new Date(p.scheduled_at).toLocaleString()}</span>
+              </div>
+              <p className="queue-text">{p.text}</p>
+              <button className="delete-queue-btn" onClick={() => deletePost(p.id)}>Cancel</button>
+            </div>
+          ))
+        )}
+      </div>
+
+      {failedPosts.length > 0 && (
+        <>
+          <div className="section-title" style={{ color: '#ef4444' }}>Failed Posts ({failedPosts.length})</div>
+          <div className="queue-list">
+            {failedPosts.map(p => (
+              <div key={p.id} className="queue-item failed-item">
+                <div className="queue-meta">
+                  <img src={p.avatar_url} alt="v" className="queue-avatar" />
+                  <strong>@{p.username}</strong>
+                  <span className="error-tag">Error: {p.error_message}</span>
+                </div>
+                <p className="queue-text">{p.text}</p>
+                <div className="queue-actions">
+                  <button className="retry-btn" onClick={() => retryPost(p)}>Retry Now</button>
+                  <button className="delete-queue-btn" onClick={() => deletePost(p.id)}>Dismiss</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ============================
+// Tab: Aggregate (Agency Report)
+// ============================
+function AggregateTab() {
+  const [data, setData] = useState(null)
+  const [topPosts, setTopPosts] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    Promise.all([
+      API('/api/accounts/aggregate-insights'),
+      API('/api/accounts/aggregate-posts')
+    ]).then(([insights, posts]) => {
+      setData(insights)
+      setTopPosts(posts)
+    }).catch(() => setData({ error: 'Failed' }))
+      .finally(() => setLoading(false))
+  }, [])
+
+  if (loading) return <p className="muted">Generating multi-account report…</p>
+  if (data?.error) return <p className="muted">Error: {data.error}</p>
+
+  const getMetric = (acc, name) => {
+    if (!acc.insights) return 0
+    const m = acc.insights.find(i => i.name === name)
+    return m?.total_value?.value ?? m?.values?.reduce((a, b) => a + (b.value || 0), 0) ?? 0
+  }
+
+  const exportCSV = () => {
+    const headers = ['Username', 'Name', 'Views', 'Likes', 'Replies', 'Reposts', 'Followers']
+    const rows = data.map(acc => [
+      `@${acc.username}`,
+      acc.name || '',
+      getMetric(acc, 'views'),
+      getMetric(acc, 'likes'),
+      getMetric(acc, 'replies'),
+      getMetric(acc, 'reposts'),
+      getMetric(acc, 'followers_count')
+    ])
+
+    const csvContent = [
+      headers.join(','),
+      ...rows.map(row => row.join(','))
+    ].join('\n')
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+    const link = document.createElement('a')
+    const url = URL.createObjectURL(blob)
+    link.setAttribute('href', url)
+    link.setAttribute('download', `threads_agency_report_${new Date().toISOString().split('T')[0]}.csv`)
+    link.style.visibility = 'hidden'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  }
+
+  return (
+    <div className="aggregate-container">
+      <div className="agg-header-row">
+        <div className="section-title">Agency Comparison Report</div>
+        <button className="export-btn" onClick={exportCSV}>📥 Export CSV</button>
+      </div>
+
+      <div className="charts-grid">
+        <div className="chart-card">
+          <h4>Views Comparison</h4>
+          <div style={{ width: '100%', height: 250 }}>
+            <ResponsiveContainer>
+              <BarChart data={data} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#333" />
+                <XAxis dataKey="username" stroke="#888" fontSize={10} />
+                <YAxis stroke="#888" fontSize={10} />
+                <Tooltip 
+                  contentStyle={{ background: '#1a1a1a', border: '1px solid #333' }}
+                  itemStyle={{ color: '#a855f7' }}
+                />
+                <Bar dataKey={(acc) => getMetric(acc, 'views')} name="Views" fill="#a855f7" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="chart-card">
+          <h4>Followers Comparison</h4>
+          <div style={{ width: '100%', height: 250 }}>
+            <ResponsiveContainer>
+              <BarChart data={data} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#333" />
+                <XAxis dataKey="username" stroke="#888" fontSize={10} />
+                <YAxis stroke="#888" fontSize={10} />
+                <Tooltip 
+                  contentStyle={{ background: '#1a1a1a', border: '1px solid #333' }}
+                  itemStyle={{ color: '#22c55e' }}
+                />
+                <Bar dataKey={(acc) => getMetric(acc, 'followers_count')} name="Followers" fill="#22c55e" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
+      <div className="table-wrapper">
+        <table className="agg-table">
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Views</th>
+              <th>Likes</th>
+              <th>Replies</th>
+              <th>Reposts</th>
+              <th>Followers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map(acc => (
+              <tr key={acc.id}>
+                <td>
+                  <div className="acc-cell">
+                    <img src={acc.avatar_url || 'https://via.placeholder.com/20'} alt="v" />
+                    <span>@{acc.username}</span>
+                  </div>
+                </td>
+                <td>{getMetric(acc, 'views').toLocaleString()}</td>
+                <td>{getMetric(acc, 'likes').toLocaleString()}</td>
+                <td>{getMetric(acc, 'replies').toLocaleString()}</td>
+                <td>{getMetric(acc, 'reposts').toLocaleString()}</td>
+                <td>{getMetric(acc, 'followers_count').toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="section-title" style={{ marginTop: '2rem' }}>Agency Top Posts</div>
+      <div className="top-posts-list">
+        {!topPosts || topPosts.length === 0 ? (
+          <p className="muted">No data yet.</p>
+        ) : (
+          topPosts.map((p, i) => (
+            <div key={p.id} className="top-post-item">
+              <div className="rank-badge">#{i+1}</div>
+              <div className="tp-content">
+                <div className="tp-header">
+                  <img src={p.avatar_url || 'https://via.placeholder.com/20'} alt="v" />
+                  <strong>@{p.username}</strong>
+                </div>
+                <p className="tp-text">{p.text}</p>
+                <div className="tp-stats">
+                  <span>👁 {p.metrics.views.toLocaleString()}</span>
+                  <span>❤️ {p.metrics.likes.toLocaleString()}</span>
+                  <span>💬 {p.metrics.replies.toLocaleString()}</span>
+                </div>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ============================
+// Component: Account Sidebar
+// ============================
+function AccountSidebar({ accounts, activeId, onSwitch, onAdd, onRemove }) {
+  return (
+    <div className="account-sidebar">
+      <div className="sidebar-header">
+        <h3>Accounts</h3>
+        <button className="add-acc-btn" onClick={onAdd} title="Add account">+</button>
+      </div>
+      <div className="account-list">
+        {accounts.map(acc => (
+          <div 
+            key={acc.id} 
+            className={`account-item ${activeId === acc.id ? 'active' : ''}`}
+            onClick={() => onSwitch(acc.id)}
+          >
+            <img src={acc.avatar_url || 'https://via.placeholder.com/40'} alt="avatar" />
+            <div className="acc-info">
+              <span className="acc-username">@{acc.username}</span>
+              <span className="acc-name">{acc.name}</span>
+            </div>
+            <button 
+              className="remove-acc-btn" 
+              onClick={(e) => { e.stopPropagation(); onRemove(acc.id); }}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 // ============================
 // Tab: Profile
@@ -23,13 +416,14 @@ function ProfileTab({ profile }) {
   const [limitLoading, setLimitLoading] = useState(true)
 
   useEffect(() => {
+    setLimitLoading(true)
     API('/api/threads/publishing-limit')
       .then(d => setLimit(d))
       .catch(() => setLimit({ error: 'Could not load' }))
       .finally(() => setLimitLoading(false))
-  }, [])
+  }, [profile?.id])
 
-  if (!profile) return <p className="muted">No profile loaded.</p>
+  if (!profile) return <p className="muted">No account selected.</p>
 
   return (
     <div>
@@ -106,7 +500,7 @@ function ComposeTab() {
         setStatus({ type: 'success', msg: `Posted! ID: ${data.id}` })
         setText('')
       } else {
-        setStatus({ type: 'error', msg: data.error || JSON.stringify(data.details) })
+        setStatus({ type: 'error', msg: data.error || 'Failed to publish' })
       }
     } catch { setStatus({ type: 'error', msg: 'Network error' }) }
     finally { setLoading(false) }
@@ -126,7 +520,7 @@ function ComposeTab() {
         setStatus({ type: 'success', msg: `Image posted! ID: ${data.id}` })
         setImageUrl(''); setText('')
       } else {
-        setStatus({ type: 'error', msg: data.error || JSON.stringify(data.details) })
+        setStatus({ type: 'error', msg: data.error || 'Failed to publish image' })
       }
     } catch { setStatus({ type: 'error', msg: 'Network error' }) }
     finally { setLoading(false) }
@@ -146,7 +540,7 @@ function ComposeTab() {
         setStatus({ type: 'success', msg: `Reply posted! ID: ${data.id}` })
         setReplyToId(''); setReplyText('')
       } else {
-        setStatus({ type: 'error', msg: data.error || JSON.stringify(data.details) })
+        setStatus({ type: 'error', msg: data.error || 'Failed to reply' })
       }
     } catch { setStatus({ type: 'error', msg: 'Network error' }) }
     finally { setLoading(false) }
@@ -273,7 +667,7 @@ function ThreadItem({ post }) {
         setReplyStatus({ type: 'success', msg: `Replied! ID: ${data.id}` })
         setReplyText('')
       } else {
-        setReplyStatus({ type: 'error', msg: data.error || JSON.stringify(data.details) })
+        setReplyStatus({ type: 'error', msg: 'Failed to post reply' })
       }
     } catch { setReplyStatus({ type: 'error', msg: 'Network error' }) }
   }
@@ -293,7 +687,7 @@ function ThreadItem({ post }) {
         <img src={post.media_url} alt="media" className="thread-media-img" />
       )}
       <div className="thread-meta">
-        <span>{new Date(post.timestamp).toLocaleString('vi-VN')}</span>
+        <span>{new Date(post.timestamp).toLocaleString()}</span>
         {post.permalink && (
           <a href={post.permalink} target="_blank" rel="noreferrer" className="permalink-link">
             View on Threads ↗
@@ -350,7 +744,7 @@ function ThreadItem({ post }) {
   )
 }
 
-function MyThreadsTab() {
+function MyThreadsTab({ profileId }) {
   const [posts, setPosts] = useState(null)
   const [loading, setLoading] = useState(true)
   const [limit, setLimit] = useState(10)
@@ -363,7 +757,7 @@ function MyThreadsTab() {
       .finally(() => setLoading(false))
   }, [])
 
-  useEffect(() => { load(limit) }, [load, limit])
+  useEffect(() => { if (profileId) load(limit) }, [profileId, limit, load])
 
   if (loading) return <p className="muted">Loading threads…</p>
   if (posts?.error) return <p className="muted">Error: {posts.error}</p>
@@ -397,19 +791,21 @@ function MyThreadsTab() {
 // ============================
 // Tab: Insights
 // ============================
-function InsightsTab() {
+function InsightsTab({ profileId }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    if (!profileId) return
+    setLoading(true)
     API('/api/threads/insights')
       .then(d => setData(d))
       .catch(() => setData({ error: 'Failed to load insights' }))
       .finally(() => setLoading(false))
-  }, [])
+  }, [profileId])
 
-  if (loading) return <p className="muted">Loading your analytics…</p>
-  if (data?.error) return <p className="muted">Error: {data.error} — <em>threads_manage_insights scope required, please re-login.</em></p>
+  if (loading) return <p className="muted">Loading analytics…</p>
+  if (data?.error) return <p className="muted">Error: {data.error} — <em>threads_manage_insights scope required.</em></p>
 
   const metrics = {}
   if (data?.data) {
@@ -427,7 +823,7 @@ function InsightsTab() {
   return (
     <div>
       <p className="muted" style={{ marginBottom: '1.5rem' }}>
-        User-level analytics (default: last 2 days)
+        User-level analytics (last 2 days)
       </p>
       <div className="insights-grid">
         {Object.entries(metrics).map(([key, m]) => (
@@ -446,18 +842,20 @@ function InsightsTab() {
 // Root App
 // ============================
 function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [accounts, setAccounts] = useState([])
+  const [activeId, setActiveId] = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState(0)
 
-  useEffect(() => { checkAuth() }, [])
+  useEffect(() => { loadAccounts() }, [])
 
-  const checkAuth = async () => {
+  const loadAccounts = async () => {
     try {
-      const d = await API('/api/auth/status')
-      if (d.authenticated) {
-        setIsAuthenticated(true)
+      const d = await API('/api/accounts')
+      setAccounts(d.accounts || [])
+      if (d.activeId) {
+        setActiveId(d.activeId)
         fetchProfile()
       } else {
         setLoading(false)
@@ -475,73 +873,94 @@ function App() {
     finally { setLoading(false) }
   }
 
-  const logout = async () => {
-    await API('/api/auth/logout', { method: 'POST' })
-    setIsAuthenticated(false)
-    setProfile(null)
+  const switchAccount = async (id) => {
+    setLoading(true)
+    await API('/api/accounts/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    })
+    setActiveId(id)
+    fetchProfile()
   }
 
-  if (loading) {
+  const removeAcc = async (id) => {
+    if (!confirm('Disconnect this account?')) return
+    await API(`/api/accounts/${id}`, { method: 'DELETE' })
+    loadAccounts()
+  }
+
+  const addAccount = () => {
+    window.location.href = '/api/auth/login'
+  }
+
+  if (loading && accounts.length === 0) {
     return (
       <div className="card center-card">
         <div className="spinner" />
-        <p className="muted">Loading…</p>
-      </div>
-    )
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="card center-card">
-        <div className="app-logo">🧵</div>
-        <h1>Threads API Tester</h1>
-        <p className="muted">Sign in with your Threads account to test all API endpoints.</p>
-        <button onClick={() => window.location.href = '/api/auth/login'} className="login-btn">
-          <svg style={{ width: 22, height: 22 }} viewBox="0 0 192 192" fill="none">
-            <path d="M141.537 88.988a66.667 66.667 0 0 0-2.518-1.143c-1.482-27.307-16.403-42.94-41.457-43.1h-.34c-14.986 0-27.449 6.396-35.12 18.035l13.779 9.452c5.73-8.694 14.723-10.548 21.348-10.548h.229c8.249.053 14.474 2.452 18.503 7.129 2.932 3.405 4.893 8.111 5.864 14.05-7.314-1.243-15.224-1.626-23.68-1.14-23.82 1.371-39.134 15.264-38.105 34.568.522 9.792 5.4 18.216 13.735 23.719 7.047 4.652 16.124 6.927 25.557 6.412 12.458-.683 22.231-5.436 29.049-14.127 5.178-6.6 8.453-15.153 9.899-25.93 5.937 3.583 10.337 8.298 12.767 13.966 4.132 9.635 4.373 25.468-8.546 38.376-11.319 11.308-24.925 16.2-45.488 16.351-22.809-.169-40.06-7.484-51.275-21.742C35.236 139.966 29.808 120.682 29.605 96c.203-24.682 5.63-43.966 16.133-57.317C56.954 24.425 74.204 17.11 97.013 16.94c22.975.17 40.526 7.52 52.171 21.847 5.71 7.026 10.015 15.86 12.853 26.162l16.147-4.308c-3.44-12.68-8.853-23.606-16.219-32.668C147.036 9.607 125.202.195 97.07 0h-.113C68.882.195 47.292 9.642 32.788 28.08 19.882 44.485 13.224 67.315 13.001 95.932L13 96v.067c.224 28.617 6.882 51.447 19.788 67.854C47.292 182.358 68.882 191.805 96.957 192h.113c24.96-.173 42.554-6.708 57.048-21.189 18.963-18.945 18.392-42.692 12.142-57.27-4.484-10.454-13.033-18.945-24.723-24.553Z" fill="currentColor" />
-            <path d="M98.44 129.507c-10.177.568-20.793-3.985-21.313-13.714-.37-6.952 4.93-14.664 20.893-15.578 1.828-.105 3.622-.155 5.38-.155a97.6 97.6 0 0 1 17.107 1.509c-1.957 24.396-12.72 27.374-22.067 27.938Z" fill="currentColor" />
-          </svg>
-          Login with Threads
-        </button>
+        <p className="muted">Loading Agency Dashboard…</p>
       </div>
     )
   }
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="header-left">
-          <span className="app-logo-sm">🧵</span>
-          <span className="header-title">Threads API Tester</span>
-        </div>
-        {profile && (
-          <div className="header-right">
-            {profile.threads_profile_picture_url
-              ? <img src={profile.threads_profile_picture_url} alt="avatar" className="header-avatar" />
-              : <div className="header-avatar avatar-placeholder" />}
-            <span className="header-username">@{profile.username}</span>
-            <button className="logout-btn" onClick={logout}>Logout</button>
+    <div className="agency-layout">
+      <AccountSidebar 
+        accounts={accounts} 
+        activeId={activeId} 
+        onSwitch={switchAccount}
+        onAdd={addAccount}
+        onRemove={removeAcc}
+      />
+      
+      <div className="main-content">
+        <header className="app-header">
+          <div className="header-left">
+            <span className="app-logo-sm">🧵</span>
+            <span className="header-title">Threads Agency Manager</span>
           </div>
+          {profile && (
+            <div className="header-right">
+              <span className="header-username">@{profile.username}</span>
+            </div>
+          )}
+        </header>
+
+        {accounts.length === 0 ? (
+          <div className="card center-card" style={{ marginTop: '2rem' }}>
+            <h2>Welcome to Agency Manager</h2>
+            <p className="muted">Connect your first Threads account to get started.</p>
+            <button onClick={addAccount} className="login-btn">Connect Threads Account</button>
+          </div>
+        ) : !activeId ? (
+          <div className="card center-card" style={{ marginTop: '2rem' }}>
+            <p className="muted">Please select an account from the sidebar.</p>
+          </div>
+        ) : (
+          <>
+            <div className="tab-bar">
+              {TABS.map((t, i) => (
+                <button
+                  key={t}
+                  className={`tab-btn ${activeTab === i ? 'tab-btn-active' : ''}`}
+                  onClick={() => setActiveTab(i)}
+                >
+                  {['👤', '✏️', '📋', '📊', '📈', '📅'][i]} {t}
+                </button>
+              ))}
+            </div>
+
+            <div className="tab-content card">
+              {loading && <div className="spinner-overlay"><div className="spinner" /></div>}
+              {activeTab === 0 && <ProfileTab profile={profile} />}
+              {activeTab === 1 && <ComposeTab />}
+              {activeTab === 2 && <MyThreadsTab profileId={activeId} />}
+              {activeTab === 3 && <InsightsTab profileId={activeId} />}
+              {activeTab === 4 && <AggregateTab />}
+              {activeTab === 5 && <SchedulerTab accounts={accounts} />}
+            </div>
+          </>
         )}
-      </header>
-
-      <div className="tab-bar">
-        {TABS.map((t, i) => (
-          <button
-            key={t}
-            className={`tab-btn ${activeTab === i ? 'tab-btn-active' : ''}`}
-            onClick={() => setActiveTab(i)}
-          >
-            {['👤', '✏️', '📋', '📊'][i]} {t}
-          </button>
-        ))}
-      </div>
-
-      <div className="tab-content card">
-        {activeTab === 0 && <ProfileTab profile={profile} />}
-        {activeTab === 1 && <ComposeTab />}
-        {activeTab === 2 && <MyThreadsTab />}
-        {activeTab === 3 && <InsightsTab />}
       </div>
     </div>
   )
